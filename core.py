@@ -24,6 +24,20 @@ def _contains_opexp(expr):
     return False
 
 
+def _apply_commutator_doit(expr, strategy, algebra):
+    """Replace every CommutatorOp in *expr* by its .doit(strategy) result."""
+    from .commutator import CommutatorOp
+
+    def _doit(op):
+        return op.doit(strategy=strategy, algebra=algebra)
+
+    # SymPy's replace with a type-matching function
+    return expr.replace(
+        lambda e: isinstance(e, CommutatorOp),
+        _doit
+    )
+
+
 class QuantumAlgebraSolver:
     """Main solver class for quantum operator algebra computations.
 
@@ -106,21 +120,37 @@ class QuantumAlgebraSolver:
         result['mode'] = mode
 
         try:
-            # Resolve commutators, BCH, tensor products, exp patterns
-            expr = self._resolve(expr, mode=mode)
-
+            from .commutator import CommutatorOp
             from .utils import safe_simplify
-            result['raw'] = safe_simplify(expr)
 
+            # Phase 5: _resolve only does structural work (tensor, rotation, exp).
+            #          It NEVER touches CommutatorOp or calls normal_order.
+            ast_expr = self._resolve(expr, mode=mode)
+
+            # ── Intermediate view: Leibniz expand ──
+            result['intermediate'] = _apply_commutator_doit(
+                ast_expr, strategy='leibniz', algebra=self.algebra)
+
+            # ── Symmetrized view: heuristic on intermediate ──
+            result['symmetrized'] = heuristic_simplify(
+                result['intermediate'], self.algebra)
+
+            # ── Raw view: mechanical A*B - B*A ──
+            raw_expr = _apply_commutator_doit(
+                ast_expr, strategy='raw', algebra=self.algebra)
+            result['raw'] = safe_simplify(raw_expr)
+
+            # ── PBW views: raw-expand → normal_order ──
             order_specs = {
-                'xyz': ['Sx', 'Sy', 'Sz', 'Jx', 'Jy', 'Jz', 'Sp', 'Sm', 'Jp', 'Jm', 'a', 'adag'],
-                'zyx': ['Sz', 'Sy', 'Sx', 'Jz', 'Jy', 'Jx', 'Jp', 'Jm', 'Sp', 'Sm', 'a', 'adag'],
+                'xyz': ['Sx', 'Sy', 'Sz', 'Jx', 'Jy', 'Jz',
+                        'Sp', 'Sm', 'Jp', 'Jm', 'a', 'adag'],
+                'zyx': ['Sz', 'Sy', 'Sx', 'Jz', 'Jy', 'Jx',
+                        'Jp', 'Jm', 'Sp', 'Sm', 'a', 'adag'],
             }
-
-            # PBW normal forms
             for view_name, order in order_specs.items():
                 try:
-                    no = normal_order(expr, order, self.algebra)
+                    # raw_expr has no CommutatorOp → safe for normal_order
+                    no = normal_order(raw_expr, order, self.algebra)
                     if sort_ascending is not None:
                         from .term_order import sort_terms
                         no = sort_terms(no, ascending=sort_ascending)
@@ -128,22 +158,19 @@ class QuantumAlgebraSolver:
                 except Exception as e:
                     result[f'pbw_{view_name}'] = f"Error: {e}"
 
-            # Intermediate views (show the raw commutator before simplification)
-            result['intermediate'] = self._intermediate_form(expr, order_specs['xyz'], self.algebra)
-
-            # Symmetrized view
-            if 'pbw_xyz' in result and not isinstance(result['pbw_xyz'], str):
-                result['symmetrized'] = heuristic_simplify(result['pbw_xyz'], self.algebra)
-
-            # LaTeX
-            if 'pbw_xyz' in result and not isinstance(result['pbw_xyz'], str):
-                result['latex'] = self._to_latex(result['pbw_xyz'])
-
-            # Input-format (copyable back into the tool)
-            pbw_key = f'pbw_{target_order}'
-            pbw_expr = result.get(pbw_key)
+            # ── LaTeX & input_format for ALL views ──
+            view_keys = ['raw', 'intermediate', 'symmetrized',
+                         'pbw_xyz', 'pbw_zyx']
+            for vk in view_keys:
+                v = result.get(vk)
+                if v is not None and not isinstance(v, str):
+                    result[f'latex_{vk}'] = self._to_latex(v)
+                    result[f'input_fmt_{vk}'] = self._to_input_format(v)
+            # Backward-compatible defaults
+            pbw_expr = result.get(f'pbw_{target_order}')
             if pbw_expr is not None and not isinstance(pbw_expr, str):
-                result['input_format'] = self._to_input_format(pbw_expr)
+                result['latex'] = result.get(f'latex_pbw_{target_order}', '')
+                result['input_format'] = result.get(f'input_fmt_pbw_{target_order}', '')
 
         except Exception as e:
             result['error'] = str(e)

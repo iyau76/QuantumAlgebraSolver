@@ -64,9 +64,15 @@ class TestParser:
         assert expr.exp == 2
 
     def test_parse_commutator(self, solver):
+        from quantum.commutator import CommutatorOp
         expr = solver.parse("[Sx, Sy]")
-        # Should already be expanded
-        assert expr == sp.I * solver.hbar * sp.Symbol('Sz', commutative=False)
+        # Phase 2: parser returns unevaluated CommutatorOp AST node
+        assert isinstance(expr, CommutatorOp)
+        assert str(expr.args[0]) == 'Sx'
+        assert str(expr.args[1]) == 'Sy'
+        # Verify .doit() still gives the correct result
+        evaluated = expr.doit(strategy='pbw', algebra=solver.algebra)
+        assert evaluated == sp.I * solver.hbar * sp.Symbol('Sz', commutative=False)
 
     def test_parse_exp(self, solver):
         expr = solver.parse("exp(Sx)")

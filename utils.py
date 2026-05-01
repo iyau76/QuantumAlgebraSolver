@@ -45,6 +45,14 @@ def decompose_term(term):
     if isinstance(term, sp.Add):
         raise ValueError("decompose_term expects a single term, not a sum. Use sp.expand() first.")
 
+    # Phase 3 guard: reject unevaluated CommutatorOp (must not be silently treated as scalar)
+    from .commutator import CommutatorOp
+    if isinstance(term, CommutatorOp):
+        raise ValueError(
+            "decompose_term received an unevaluated CommutatorOp. "
+            "Call .doit(strategy='raw') or .doit(strategy='leibniz') first."
+        )
+
     if isinstance(term, sp.Mul):
         coeff_parts = []
         op_parts = []

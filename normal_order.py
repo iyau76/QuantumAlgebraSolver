@@ -74,6 +74,20 @@ def _get_commutator(a, b, algebra):
     return None
 
 
+def _contains_commutator_op(expr):
+    """Check recursively whether *expr* contains any CommutatorOp instance."""
+    from .commutator import CommutatorOp
+    if isinstance(expr, CommutatorOp):
+        return True
+    if isinstance(expr, sp.Mul):
+        return any(_contains_commutator_op(a) for a in expr.args)
+    if isinstance(expr, sp.Add):
+        return any(_contains_commutator_op(a) for a in expr.args)
+    if isinstance(expr, sp.Pow):
+        return _contains_commutator_op(expr.base)
+    return False
+
+
 def normal_order(expr, order, algebra):
     """Bring an expression to PBW normal form with respect to the given order.
 
@@ -87,6 +101,14 @@ def normal_order(expr, order, algebra):
         SymPy expression in PBW normal form (each monomial has operators sorted
         according to the specified order, with like terms collected).
     """
+    # Phase 3 guard: reject expressions containing unevaluated CommutatorOp
+    from .commutator import CommutatorOp
+    if _contains_commutator_op(expr):
+        raise ValueError(
+            "Cannot normal_order an expression containing unevaluated "
+            "CommutatorOp. Call .doit(strategy='raw') or .doit(strategy='leibniz') first."
+        )
+
     # Step 1: Expand the expression
     expr = sp.expand(expr)
 

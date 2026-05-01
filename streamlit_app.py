@@ -281,9 +281,54 @@ with st.expander("🔤 LaTeX → 项目语法 / LaTeX Converter", expanded=False
     latex_input = st.text_area("输入 LaTeX 代码:", key='latex_input',
                                 placeholder="\\theta_{xy} = \\frac{g_{x} \\Omega + g_{y} \\Pi}{\\Omega^{2} - \\Pi^{2}}",
                                 height=80)
+
+    # AI mode: show API config fields
+    if 'AI' in latex_mode:
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            api_url = st.text_input("API Base URL",
+                                    value=st.session_state.get('api_url', 'https://api.deepseek.com'),
+                                    key='api_url_input',
+                                    placeholder='https://api.deepseek.com')
+            st.session_state.api_url = api_url
+        with col2:
+            api_model = st.selectbox("Model",
+                                     ['deepseek-v4-pro', 'deepseek-v4-flash'],
+                                     index=0, key='api_model_select')
+            st.session_state.api_model = api_model
+        api_key = st.text_input("API Key",
+                                value=st.session_state.get('api_key_val', ''),
+                                key='api_key_input',
+                                type='password',
+                                placeholder='sk-...')
+        st.session_state.api_key_val = api_key
+        if st.button("💾 保存配置 / Save Config", key='save_api_cfg'):
+            import json
+            cfg = {
+                "base_url": api_url,
+                "api_key": api_key,
+                "model": api_model,
+                "available_models": ["deepseek-v4-flash", "deepseek-v4-pro"]
+            }
+            cfg_path = os.path.join(os.path.dirname(__file__), 'api_config.json')
+            with open(cfg_path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
+            st.success("配置已保存 / Config saved")
+
     if st.button("转换 / Convert", key='latex_convert_btn'):
         from quantum.latex_converter import latex_to_syntax_local, latex_to_syntax_ai
         if 'AI' in latex_mode:
+            # Save current config before API call
+            import json
+            cfg = {
+                "base_url": st.session_state.get('api_url', 'https://api.deepseek.com'),
+                "api_key": st.session_state.get('api_key_val', ''),
+                "model": st.session_state.get('api_model', 'deepseek-v4-pro'),
+                "available_models": ["deepseek-v4-flash", "deepseek-v4-pro"]
+            }
+            cfg_path = os.path.join(os.path.dirname(__file__), 'api_config.json')
+            with open(cfg_path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
             doc_path = os.path.join(os.path.dirname(__file__), 'DOCUMENTATION.md')
             result_syntax = latex_to_syntax_ai(latex_input, doc_path=doc_path)
         else:
@@ -291,9 +336,9 @@ with st.expander("🔤 LaTeX → 项目语法 / LaTeX Converter", expanded=False
         st.session_state.latex_result = result_syntax
     if 'latex_result' in st.session_state and st.session_state.latex_result:
         st.code(st.session_state.latex_result, language='text')
-        if st.button("📋 复制到输入框 / Copy to Input",
-                     key='latex_copy_btn'):
-            st.session_state.input_value = st.session_state.latex_result
+        st.button("📋 复制到输入框 / Copy to Input",
+                  key='latex_copy_btn', on_click=_kp_append,
+                  args=(st.session_state.latex_result,))
 
 # Variable definitions
 with st.expander("📐 变量定义 / Variable Definitions", expanded=False):
@@ -343,13 +388,15 @@ for i, (col, ex) in enumerate(zip(example_cols, examples)):
 # ===========================================================================
 # Compute & display results
 # ===========================================================================
+# Persist the last computed result so view-switching doesn't lose it
+if 'last_result' not in st.session_state:
+    st.session_state.last_result = None
+
 if compute_btn and st.session_state.input_value.strip():
     expr_input_val = st.session_state.input_value.strip()
-
     solver._hadamard_order = hadamard_order
     solver._bch_order = bch_order
 
-    # Parse variable definitions
     from quantum.substitutions import parse_definitions
     defs = parse_definitions(st.session_state.get('defn_text', ''))
 
@@ -357,54 +404,55 @@ if compute_btn and st.session_state.input_value.strip():
         result = solver.solve(expr_input_val, target_order=target_order, mode=internal_mode,
                               definitions=defs, sort_ascending=sort_ascending)
 
+    st.session_state.last_result = result
+
+    if not result.get('error'):
+        entry = {'expr': expr_input_val, 'pbw_xyz': str(result.get('pbw_xyz', ''))}
+        if not st.session_state.history or st.session_state.history[-1]['expr'] != entry['expr']:
+            st.session_state.history.append(entry)
+
+# ── Display results whenever last_result exists ──
+result = st.session_state.last_result
+if result is not None:
     if result.get('error'):
         st.error(f"{t('error_prefix')}: {result['error']}")
     else:
         st.divider()
         st.header(t('results'))
 
-        tab_labels = [
-            t('tab_pbw_xyz'), t('tab_pbw_zyx'), t('tab_sym'),
-            t('tab_inter'), t('tab_raw'), t('tab_latex'),
-            t('tab_input_fmt'),
+        VIEWS = [
+            ('pbw_xyz',  t('caption_xyz')),
+            ('pbw_zyx',  t('caption_zyx')),
+            ('symmetrized', t('caption_sym')),
+            ('intermediate', t('caption_inter')),
+            ('raw',      t('caption_raw')),
         ]
-        tabs = st.tabs(tab_labels)
+        view_labels = [{'pbw_xyz': 'PBW (xyz)', 'pbw_zyx': 'PBW (zyx)',
+                        'symmetrized': '对称形式', 'intermediate': '中间形式',
+                        'raw': '原始形式'}[k] for k, _ in VIEWS]
+        tabs = st.tabs(view_labels)
 
-        with tabs[0]:
-            st.code(str(result.get('pbw_xyz', 'N/A')), language='text')
-            st.caption(t('caption_xyz'))
+        for idx, (view_key, caption) in enumerate(VIEWS):
+            with tabs[idx]:
+                expr_val = result.get(view_key, 'N/A')
+                st.code(str(expr_val), language='text')
+                st.caption(caption)
 
-        with tabs[1]:
-            st.code(str(result.get('pbw_zyx', 'N/A')), language='text')
-            st.caption(t('caption_zyx'))
+                # LaTeX
+                latex_val = result.get(f'latex_{view_key}', '')
+                if latex_val:
+                    st.latex(latex_val)
 
-        with tabs[2]:
-            st.code(str(result.get('symmetrized', 'N/A')), language='text')
-            st.caption(t('caption_sym'))
-
-        with tabs[3]:
-            st.code(str(result.get('intermediate', 'N/A')), language='text')
-            st.caption(t('caption_inter'))
-
-        with tabs[4]:
-            st.code(str(result.get('raw', 'N/A')), language='text')
-            st.caption(t('caption_raw'))
-
-        with tabs[5]:
-            latex = result.get('latex', '')
-            if latex:
-                st.latex(latex)
-            st.code(latex, language='latex')
-
-        with tabs[6]:
-            input_fmt = result.get('input_format', '')
-            st.code(input_fmt, language='text')
-            st.caption(t('caption_input_fmt'))
-
-        # History
-        entry = {'expr': expr_input_val, 'pbw_xyz': str(result.get('pbw_xyz', ''))}
-        if not st.session_state.history or st.session_state.history[-1]['expr'] != entry['expr']:
-            st.session_state.history.append(entry)
+                # Copyable input + LaTeX code
+                input_val = result.get(f'input_fmt_{view_key}', '')
+                if input_val or latex_val:
+                    with st.expander("📋 可复制 / Copyable", expanded=False):
+                        if input_val:
+                            st.caption("项目语法 / Input Syntax")
+                            st.code(input_val, language='text')
+                        if latex_val:
+                            st.caption("LaTeX")
+                            st.code(latex_val, language='latex')
 
 st.divider()
 st.caption(t('footer'))

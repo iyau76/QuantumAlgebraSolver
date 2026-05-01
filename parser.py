@@ -203,8 +203,8 @@ class QuantumTransformer(Transformer):
 
     @v_args(inline=True)
     def commutator(self, a, b):
-        from .commutator import expand_commutator
-        return expand_commutator(a, b, self.algebra)
+        from .commutator import CommutatorOp
+        return CommutatorOp(a, b)
 
     @v_args(inline=True)
     def exp_func(self, arg):
